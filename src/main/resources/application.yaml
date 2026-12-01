@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: BookingService
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+stripe:
+  secret-key: ${STRIPE_SECRET_KEY:}
+  webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
+  success-url: ${BOOKING_UI_URL:http://localhost:4300}/?payment=success
+  cancel-url: ${BOOKING_UI_URL:http://localhost:4300}/?payment=cancelled
+
+security:
+  jwt:
+    secret: ${JWT_SECRET:}

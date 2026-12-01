@@ -1,0 +1,48 @@
+services:
+  booking-db:
+    image: postgres:19.0
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bookingdb}
+      POSTGRES_USER: ${POSTGRES_USER:-bookinguser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the BookingService .env file}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  booking-service:
+    build:
+      context: .
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://booking-db:5432/${POSTGRES_DB:-bookingdb}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-bookinguser}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the BookingService .env file}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      BOOKING_UI_URL: ${BOOKING_UI_URL:-http://localhost:4300}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in the BookingService .env file}
+    depends_on:
+      booking-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  booking-ui:
+    build:
+      context: ../booking-ui
+    ports:
+      - "4300:80"
+    depends_on:
+      - booking-service
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
