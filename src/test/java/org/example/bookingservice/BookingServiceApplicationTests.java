@@ -9,6 +9,11 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
+
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -18,7 +23,7 @@ import static org.hamcrest.Matchers.hasItem;
 
 @SpringBootTest(properties = {
         "stripe.secret-key=",
-        "stripe.webhook-secret=",
+        "stripe.webhook-secret=whsec_test_secret_for_webhook",
         "security.jwt.secret=test-secret-key-for-jwt-signing-at-least-32-bytes"
 })
 @AutoConfigureMockMvc
@@ -244,6 +249,58 @@ class BookingServiceApplicationTests {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void successfulStripeWebhookMarksBookingPaid() throws Exception {
+        String response = mockMvc.perform(post("/booking")
+                        .header("Authorization", bearerToken())
+                        .contentType("application/json")
+                        .content("""
+                                {
+                                  "description":"Stripe webhook test",
+                                  "firstName":"Fabio",
+                                  "lastName":"Goj",
+                                  "bookingDate":"2026-12-23",
+                                  "checkOutDate":"2026-12-30",
+                                  "locationId":1
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paid").value(false))
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        long bookingId = objectMapper.readTree(response).get("id").asLong();
+
+        String payload = """
+                {
+                  "id":"evt_test_payment",
+                  "object":"event",
+                  "type":"checkout.session.completed",
+                  "data":{"object":{
+                    "id":"cs_test_payment",
+                    "object":"checkout.session",
+                    "payment_status":"paid",
+                    "amount_total":35000,
+                    "currency":"eur",
+                    "metadata":{"bookingId":"%d"}
+                  }}
+                }
+                """.formatted(bookingId);
+        long timestamp = System.currentTimeMillis() / 1000;
+        String signature = stripeSignature(payload, timestamp);
+
+        mockMvc.perform(post("/payments/stripe/webhook")
+                        .header("Stripe-Signature", signature)
+                        .contentType("application/json")
+                        .content(payload))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/booking/" + bookingId)
+                        .header("Authorization", bearerToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paid").value(true));
+    }
+
     private String registerAnotherAccount() throws Exception {
         String otherEmail = "other-" + java.util.UUID.randomUUID() + "@example.com";
         String response = mockMvc.perform(post("/auth/register")
@@ -265,5 +322,14 @@ class BookingServiceApplicationTests {
         return """
                 {"email":"%s","password":"%s"}
                 """.formatted(requestEmail, password);
+    }
+
+    private String stripeSignature(String payload, long timestamp) throws Exception {
+        String signedPayload = timestamp + "." + payload;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("whsec_test_secret_for_webhook".getBytes(StandardCharsets.UTF_8),
+                "HmacSHA256"));
+        byte[] digest = mac.doFinal(signedPayload.getBytes(StandardCharsets.UTF_8));
+        return "t=" + timestamp + ",v1=" + HexFormat.of().formatHex(digest);
     }
 }

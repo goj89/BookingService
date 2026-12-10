@@ -1,9 +1,11 @@
 package org.example.bookingservice.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stripe.Stripe;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Event;
-import com.stripe.model.StripeObject;
 import com.stripe.model.checkout.Session;
 import com.stripe.net.Webhook;
 import com.stripe.param.checkout.SessionCreateParams;
@@ -14,12 +16,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.util.Map;
-
 @Service
 @RequiredArgsConstructor
 public class StripePaymentService {
     private final BookingService bookingService;
+    private final ObjectMapper objectMapper;
 
     @Value("${stripe.secret-key:}")
     private String secretKey;
@@ -94,23 +95,36 @@ public class StripePaymentService {
             return;
         }
 
-        StripeObject stripeObject = event.getDataObjectDeserializer().getObject()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "Impossibile leggere l'evento Stripe."));
-        if (!(stripeObject instanceof Session session) || !"paid".equals(session.getPaymentStatus())) {
+        final JsonNode session;
+        try {
+            JsonNode root = objectMapper.readTree(payload);
+            session = root.path("data").path("object");
+        } catch (JsonProcessingException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Payload del webhook Stripe non valido.", exception);
+        }
+
+        if (!session.isObject() || !session.path("payment_status").isTextual()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Il webhook Stripe non contiene una sessione di pagamento valida.");
+        }
+        if (!"paid".equals(session.path("payment_status").asText())) {
             return;
         }
 
-        Map<String, String> metadata = session.getMetadata();
-        if (metadata == null || metadata.get("bookingId") == null || session.getAmountTotal() == null) {
+        JsonNode metadata = session.path("metadata");
+        JsonNode bookingIdNode = metadata.path("bookingId");
+        JsonNode amountTotal = session.path("amount_total");
+        JsonNode currency = session.path("currency");
+        if (!bookingIdNode.isTextual() || !amountTotal.isIntegralNumber() || !currency.isTextual()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "L'evento di pagamento non contiene i dati della prenotazione.");
         }
         try {
             bookingService.markPaid(
-                    Long.parseLong(metadata.get("bookingId")),
-                    session.getAmountTotal(),
-                    session.getCurrency());
+                    Long.parseLong(bookingIdNode.asText()),
+                    amountTotal.longValue(),
+                    currency.asText());
         } catch (NumberFormatException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "ID prenotazione non valido nell'evento Stripe.");
